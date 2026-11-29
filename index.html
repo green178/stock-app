@@ -463,8 +463,42 @@ checkDolphinMessage();
       return 'pantry';
     }
     const categoryLabels={fresh:'生鮮食品',chilled:'傷みやすい食品',pantry:'その他の食品',daily:'日用品'};
+    const CATEGORY_MEMORY_KEY = 'stockAppCategoryMemoryV1';
     const expiryLabels={use:'消費期限',best:'賞味期限'};
     function categoryOf(item) { return categoryLabels[item.category] ? item.category : guessCategory(item.name); }
+    // 全角英数字と空白だけを整える。丸数字や記号、容量・型番の違いは残す。
+    function normalizeProductName(name) {
+      return String(name || '')
+        .replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+        .replace(/[\uFF66-\uFF9F]+/g, kana => kana.normalize('NFKC'))
+        .replace(/\s+/gu, '')
+        .toLowerCase();
+    }
+    function readCategoryMemory() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(CATEGORY_MEMORY_KEY) || '{}');
+        if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+        return Object.fromEntries(Object.entries(saved).filter(([name, category]) =>
+          name && Object.prototype.hasOwnProperty.call(categoryLabels, category)));
+      } catch (error) { return {}; }
+    }
+    function rememberedCategory(name) {
+      const key = normalizeProductName(name);
+      return key ? readCategoryMemory()[key] || '' : '';
+    }
+    function rememberCategory(name, category) {
+      const key = normalizeProductName(name);
+      if (!key || !Object.prototype.hasOwnProperty.call(categoryLabels, category)) return;
+      const memory = Object.assign(Object.create(null), readCategoryMemory());
+      memory[key] = category;
+      localStorage.setItem(CATEGORY_MEMORY_KEY, JSON.stringify(memory));
+    }
+    function categoryFromReceipt(value) {
+      const category = String(value || '').trim();
+      if (Object.prototype.hasOwnProperty.call(categoryLabels, category)) return category;
+      return Object.keys(categoryLabels).find(key => categoryLabels[key] === category) ||
+        (category === '日用品' ? 'daily' : '');
+    }
     function todayStr(){ const d=new Date(); return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'); }
     function daysFromToday(ymd){
       if(!/^\d{4}-\d{2}-\d{2}$/.test(ymd||'')) return null;
@@ -527,6 +561,8 @@ description.replaceChildren(document.createTextNode(categoryLabels[category]), .
         const fields=document.createElement('div');fields.className='stock-editor-grid';
         function makeField(caption, input){const label=document.createElement('label');label.textContent=caption;label.appendChild(input);fields.appendChild(label);return input;}
         const catSelect=document.createElement('select');Object.entries(categoryLabels).forEach(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;catSelect.appendChild(option);});catSelect.value=category;
+        let categoryChanged=false;
+        catSelect.addEventListener('change',()=>{categoryChanged=catSelect.value!==category;});
         makeField('分類',catSelect);
         const dateInput=document.createElement('input');dateInput.type='date';dateInput.value=item.expiryDate||'';makeField('期限（日付）',dateInput);
         const typeSelect=document.createElement('select');[['','未設定'],['use','消費期限'],['best','賞味期限']].forEach(([value,label])=>{const option=document.createElement('option');option.value=value;option.textContent=label;typeSelect.appendChild(option);});typeSelect.value=item.expiryType||'';makeField('期限の種類',typeSelect);
@@ -536,6 +572,10 @@ description.replaceChildren(document.createTextNode(categoryLabels[category]), .
           if(pendingQuantities.size>0){alert('数量の変更を先に保存してください。');return;}
           if(dateInput.value && !typeSelect.value){alert('期限の日付を入力した場合は、消費期限か賞味期限を選んでください。');return;}
           item.category=catSelect.value;item.expiryDate=dateInput.value;item.expiryType=typeSelect.value;item.purchasedAt=purchaseInput.value;
+          if(categoryChanged){
+            try { rememberCategory(item.name, item.category); }
+            catch(error) { alert('分類は保存しましたが、次回用の分類記憶を保存できませんでした。ブラウザの保存容量を確認してください。'); }
+          }
           saveItems();alert('分類と期限を保存しました');
         };
         const note=document.createElement('p');note.className='field-note';note.textContent='※ 期限のない場合は空欄で大丈夫です。生鮮食品などは購入から3日で状態の確認を促します。';
@@ -637,7 +677,7 @@ function validateReceipt(obj) {
     ? obj.transferId : 'file-' + obj.date + '-' + obj.paidTotal + '-' + entries.map(x=> x.name+'_'+x.quantity+'_'+x.amount).join('-');
   return {receiptId, date:obj.date, paidTotal:obj.paidTotal, taxAmount:tax, items:entries};
 }
-function normalizedName(s) {return String(s || '').normalize('NFKC').replace(/\s+/g,'').toLowerCase();}
+function normalizedName(s) {return normalizeProductName(s);}
 function getSavedArray(key){ try {const value=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(value) ? value : [];} catch(e) {return [];} }
 // 登録済みレシートを「読み取り専用」で表示する。履歴や在庫は更新しない。
 function showPurchaseHistory(){
@@ -712,9 +752,13 @@ document.getElementById('receiptConfirmButton').addEventListener('click',()=>{
   const updated = items.map(it=>({...it}));
   for(const entry of receipt.items){
     const index = updated.findIndex(it=>normalizedName(it.name)===normalizedName(entry.name));
-    if(index>=0){updated[index].quantity = Math.max(0,Number(updated[index].quantity)||0) + entry.quantity;}
+    if(index>=0){
+      updated[index].quantity = Math.max(0,Number(updated[index].quantity)||0) + entry.quantity;
+      const savedCategory=rememberedCategory(entry.name);
+      if(savedCategory) updated[index].category=savedCategory;
+    }
     else updated.push({name:entry.name,quantity:entry.quantity,category:
-      /日用品/.test(entry.category) ? 'daily' : guessCategory(entry.name),
+      rememberedCategory(entry.name) || categoryFromReceipt(entry.category) || guessCategory(entry.name),
       purchasedAt:receipt.date,expiryDate:'',expiryType:''});
   }
   const record={id:receipt.receiptId,date:receipt.date,paidTotal:receipt.paidTotal,taxAmount:receipt.taxAmount,
