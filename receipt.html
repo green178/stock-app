@@ -72,7 +72,7 @@
 <main>
   <h1>🍅 レシートを撮って登録 🥦</h1>
   <p class="muted">わが家の在庫管理・撮影お試し版　🐬</p>
-  <p>レシートを撮影すると文字を読み取り、商品名や金額の候補を表示します。間違いは直してから保存できます。</p>
+  <p>レシートを撮影すると文字を読み取り、商品名や金額の候補を表示します。内容を確認し、在庫登録の確認画面へ進めます。</p>
   <div class="panel">
     <h2>① レシートを撮影</h2>
     <div class="btns">
@@ -92,11 +92,13 @@
     <p class="notice">⚠️ AIやOCRの読み取り結果は間違うことがあります。日付・商品・数量・金額を必ず確認してください。価格は1個単価ではなく、その行の購入金額として入力します。</p>
     <div class="grid" style="margin:15px 0">
       <label class="field"><span>購入日</span><input id="purchaseDate" type="date"></label>
-      <label class="field"><span>レシートの合計（参考・任意）</span><input id="printedTotal" type="number" min="0" step="1" placeholder="例：1580"></label>
+      <label class="field"><span>小計（任意・円）</span><input id="receiptSubtotal" type="number" min="0" step="1" inputmode="numeric" placeholder="未取得"></label>
+      <label class="field"><span>消費税（任意・円）</span><input id="receiptTax" type="number" min="0" step="1" inputmode="numeric" placeholder="未取得"></label>
+      <label class="field"><span>税込支払総額（任意・円）</span><input id="printedTotal" type="number" min="0" step="1" inputmode="numeric" placeholder="例：1580"></label>
     </div>
     <details>
       <summary>読み取った文字を確認・編集する</summary>
-      <p class="hint">認識できた文字をすべて表示します。ここが空白ならOCR自体が失敗しています。修正後に「文字から商品候補を作り直す」を押せます。</p>
+      <p class="hint">認識した文字をそのまま表示しています。修正後に「文字から商品候補を作り直す」を押せます。</p>
       <textarea id="rawText" rows="9" aria-label="レシート認識テキスト"></textarea>
       <button id="parseButton" class="secondary" type="button" style="margin-top:9px">文字から商品候補を作り直す</button>
     </details>
@@ -106,8 +108,11 @@
     <button id="addItem" class="secondary" type="button">＋ 商品を1行追加</button>
     <div class="subtotal" id="draftTotal">商品合計：¥0</div>
     <p class="hint" id="compareMessage"></p>
-    <button id="saveButton" class="primary" type="button" style="width:100%">内容を確認して購入履歴に保存</button>
-    <p class="hint">写真そのものは保存しません。購入情報だけをこのブラウザに保存します。現在の在庫数量は変更しません。</p>
+    <button id="sendToInventoryButton" class="primary" type="button" style="width:100%">在庫登録の内容を確認する</button>
+    <details class="legacy-save"><summary>購入履歴だけに保存する（在庫は変更しない）</summary>
+      <button id="saveButton" class="secondary" type="button" style="width:100%">内容を確認して購入履歴に保存</button>
+    </details>
+    <p class="hint">写真は保存しません。「在庫登録の内容を確認する」から進むと、次の画面で確認した後に在庫と購入履歴へ登録します。</p>
   </section>
   <section id="history" class="panel">
     <h2>③ 保存した購入履歴</h2>
@@ -115,7 +120,7 @@
       <div class="summary-card"><span class="muted">今週の購入金額</span><br><strong id="weekSum">¥0</strong></div>
       <div class="summary-card"><span class="muted">今月の購入金額</span><br><strong id="monthSum">¥0</strong></div>
     </div>
-    <p class="hint">週は月曜日から日曜日です。上の「内容を確認して購入履歴に保存」を押すまで、今週・今月の金額は増えません。</p>
+    <p class="hint">週は月曜日から日曜日です。保存した購入履歴だけを集計します。</p>
     <div id="historyRows"></div>
   </section>
   <p style="text-align:center"><a href="./index.html">← 在庫管理の画面へ戻る</a></p>
@@ -134,6 +139,14 @@
   let draft = [];
   let workerPromise = null;
   let isReading = false;
+  let currentTransferId = '';
+  const categoryOptions=[
+    {value:'',label:'自動候補'},
+    {value:'fresh',label:'生鮮食品'},
+    {value:'chilled',label:'傷みやすい食品'},
+    {value:'pantry',label:'その他の食品'},
+    {value:'daily',label:'日用品'}
+  ];
   const sanitizeNums = s => s.replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248))
     .replace(/[，、]/g,',').replace(/[￥]/g,'¥').replace(/[．]/g,'.');
   function readHistory() {
@@ -146,16 +159,24 @@
     const row=draft.find(x=>x.id===id);
     if(!row)return;
     row[ev.target.dataset.field]=ev.target.value;
+    if(ev.target.dataset.field==='category')row.categoryTouched=true;
     updateTotal();
   }
   function updateTotal(){
     const sum=draft.reduce((n,row)=>n+Math.max(0,Number(row.amount)||0),0);
     $('draftTotal').textContent='商品合計：'+yen(sum);
-    const printed=Number($('printedTotal').value);
-    $('compareMessage').textContent=$('printedTotal').value!=='' && Math.round(printed)!==Math.round(sum)
-      ? `レシート合計（${yen(printed)}）と商品合計（${yen(sum)}）が一致しません。値引き・税金・読み取り漏れなどを確認してください。`
-      : '';
+    const subtotal=$('receiptSubtotal').value===''?null:Number($('receiptSubtotal').value);
+    const tax=$('receiptTax').value===''?null:Number($('receiptTax').value);
+    const paid=$('printedTotal').value===''?null:Number($('printedTotal').value);
+    const notes=[];
+    if(subtotal!==null&&subtotal!==sum)notes.push(`小計との差額：${signedYen(subtotal-sum)}`);
+    else if(subtotal===null&&paid!==null&&tax!==null&&paid-tax!==sum)notes.push(`商品合計と支払額（税額を除いた額）の差額：${signedYen(paid-tax-sum)}`);
+    if(subtotal!==null&&tax!==null&&paid!==null&&paid!==subtotal+tax)notes.push(`小計＋税額と税込支払総額の差額：${signedYen(paid-subtotal-tax)}`);
+    $('compareMessage').textContent=notes.length
+      ? `${notes.join(' ／ ')}。割引や税率の違いがあるため、金額は自動変更しません。`
+      : (subtotal!==null||paid!==null?'金額差はありません。支払総額はレシート記載のままです。':'小計・税額・税込支払総額は未取得です。必要に応じて入力してください。');
   }
+  function signedYen(value){return `${value>0?'+':value<0?'-':''}${yen(Math.abs(value))}`;}
   function drawRows(){
     const box=$('itemRows'); box.replaceChildren();
     if(!draft.length){
@@ -172,7 +193,7 @@
       const amount=field('購入金額（円）','amount','number','0');
       const category=document.createElement('label');category.className='field item-category';category.innerHTML='<span>分類</span>';
       const select=document.createElement('select');select.dataset.field='category';
-      for(const s of ['食品','日用品','その他']){const o=document.createElement('option');o.value=s;o.textContent=s;select.append(o);}
+      for(const s of categoryOptions){const o=document.createElement('option');o.value=s.value;o.textContent=s.label;select.append(o);}
       select.value=r.category;select.addEventListener('change',inputChanged);category.append(select);
       const del=document.createElement('button');del.type='button';del.className='danger item-delete';del.textContent='削除';
       del.setAttribute('aria-label',`${r.name||'項目'}を一覧から削除`);
@@ -182,7 +203,7 @@
     updateTotal();
   }
   function newRow(name='',amount='',quantity='1'){
-    return {id:++rowSerial,name,quantity:String(quantity),amount:String(amount),category:'食品'};
+    return {id:++rowSerial,name,quantity:String(quantity),amount:String(amount),category:''};
   }
   function detectDate(raw){
     const t=sanitizeNums(raw);
@@ -200,42 +221,57 @@
   function detectTotal(raw){
     const lines=sanitizeNums(raw).split(/\r?\n/);
     for(const text of lines){
-      const m=text.match(/(?:お買上[げ]?合計|お買い上げ合計|総合計|税込合計|支払合計|合\s*計|現\s*計)\D{0,10}(\d{2,7}(?:,\d{3})*)/);
-      if(m)return Number(m[1].replace(/,/g,''));
+      const label=/(?:お買上[げ]?合計|お買い上げ合計|総合計|税込合計|税込支払(?:総)?(?:額|合計)|支払(?:総)?(?:額|合計)|お支払(?:い)?(?:金額|合計)|合\s*計|現\s*計)/;
+      if(!label.test(text))continue;
+      const numbers=text.match(/\d{1,3}(?:,\d{3})+|\d+/g);
+      if(numbers&&numbers.length)return Number(numbers[numbers.length-1].replace(/,/g,''));
     }
     return '';
   }
-  // 文字認識の表記ゆれ（全角数字・全角英字・全角空白）をそろえる。
+  function detectLabeledAmount(raw,label){
+    for(const line of sanitizeNums(raw).split(/\r?\n/)){
+      if(!label.test(line))continue;
+      const numbers=line.match(/\d{1,3}(?:,\d{3})+|\d+/g);
+      if(numbers&&numbers.length)return Number(numbers[numbers.length-1].replace(/,/g,''));
+    }
+    return '';
+  }
+  function detectSubtotal(raw){return detectLabeledAmount(raw,/(?:小計|商品小計)/);}
+  function detectTax(raw){return detectLabeledAmount(raw,/(?:内消費税|消費税等?|内税|税額)/);}
   function cleanLine(s){
-    return sanitizeNums(String(s).normalize('NFKC'))
+    return String(s)
+      .replace(/[０-９Ａ-Ｚａ-ｚ]/g,char=>String.fromCharCode(char.charCodeAt(0)-0xFEE0))
+      .replace(/[\uFF66-\uFF9F]+/g,kana=>kana.normalize('NFKC'))
       .replace(/[\t　]+/g,' ').replace(/\s{2,}/g,' ').trim();
   }
   function parseReceipt(raw){
     const ignore=/(?:合\s*計|小\s*計|お預|お釣|預り|釣銭|消費税|内税|外税|税抜|税込|軽減税率|割引|値引|クレジット|電子マネー|支払|会計|領収|レシート|ポイント|残高|クーポン|お買上|お買い上げ|店番|電話|TEL|登録番号|インボイス|対象商品|カード|釣り|交通系|現金|決済|現計|課税|消費|合計金額|おつり|お客様|営業時間|毎度|お買い物)/i;
     const lines=String(raw).split(/\r?\n/).map(cleanLine).filter(Boolean);
     const result=[];
-    // 同じ行の「りんご 198」「りんご ¥198」「りんご×2 398円」など。
-    const inline=/^(.{1,60}?)(?:\s+|(?=¥))(?:(?:[xX×*]\s*(\d{1,2})\s*))?(?:¥\s*)?(\d{1,3}(?:,\d{3})+|\d{1,6})\s*(?:円)?\s*[※*＊]?$/;
-    // 商品と価格が別の行になったケースも拾う。
+    const counted=/^(.{2,60}?)\s*(?:[xX×＊*]\s*(\d{1,2})|(\d{1,2})\s*(?:個(?:入り|入|り)?|コ|点|本|袋|パック|枚|箱|杯|セット|食|組))\s*(?:¥\s*)?(\d{1,3}(?:,\d{3})+|\d{1,6})\s*(?:円)?\s*[※*＊]?$/;
+    const countOnly=/^(.{2,60}?)\s*(?:[xX×＊*]\s*(\d{1,2})|(\d{1,2})\s*(?:個(?:入り|入|り)?|コ|点|本|袋|パック|枚|箱|杯|セット|食|組))$/;
+    const inline=/^(.{1,60}?)(?:\s+|(?=¥))(?:¥\s*)?(\d{1,3}(?:,\d{3})+|\d{1,6})\s*(?:円)?\s*[※*＊]?$/;
     const onlyPrice=/^(?:¥\s*)?(\d{1,3}(?:,\d{3})+|\d{1,6})\s*(?:円)?\s*[※*＊]?$/;
     const structural=/^(?:\d{2}[:：]\d{2}|\d{4}[\/\-.年]\d|\d{8,}|No[. ]|\d{1,2}\s*[点個xX×*]\s*\d+|[¥\d,\s※*＊]+)$/i;
-    const validName=name=>name.length>=2 && name.length<=60 && /[ぁ-んァ-ヶ一-龥A-Za-z]/.test(name) && !ignore.test(name) && !structural.test(name);
-    function push(name,amount,qty='1'){
+    const validName=name=>name.length>=2&&name.length<=60&&/[ぁ-んァ-ヶ一-龥A-Za-z]/.test(name)&&!ignore.test(name)&&!structural.test(name);
+    function push(name,amount,quantity='1'){
       name=name.replace(/^[*＊※\-・\s]+/,'').trim();
       const price=Number(String(amount).replace(/,/g,''));
       if(!validName(name)||!Number.isInteger(price)||price<1||price>999999)return false;
-      result.push(newRow(name,price,qty));
-      return true;
+      result.push(newRow(name,price,quantity));return true;
     }
     for(let i=0;i<lines.length&&result.length<80;i++){
       const line=lines[i];
       if(ignore.test(line)||structural.test(line))continue;
-      let m=line.match(inline);
-      if(m && push(m[1],m[3],m[2]||'1'))continue;
-      // レシートの列がOCRで分離された場合、次の行を価格として採用。
+      let m=line.match(counted);
+      if(m&&push(m[1],m[4],m[2]||m[3]||'1'))continue;
+      m=line.match(inline);
+      if(m&&push(m[1],m[2],'1'))continue;
+      const countedName=line.match(countOnly);
       if(i+1<lines.length){
-        m=lines[i+1].match(onlyPrice);
-        if(m && push(line,m[1]))i++;
+        const price=lines[i+1].match(onlyPrice);
+        if(countedName&&price&&push(countedName[1],price[1],countedName[2]||countedName[3]||'1')){i++;continue;}
+        if(price&&push(line,price[1])){i++;continue;}
       }
     }
     return result;
@@ -259,16 +295,12 @@
     if(!workerPromise){
       workerPromise=(async()=>{
         if(!window.Tesseract){
-          const sources=[
-            'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js',
-            'https://unpkg.com/tesseract.js@5/dist/tesseract.min.js'
-          ];
+          const sources=['https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js','https://unpkg.com/tesseract.js@5/dist/tesseract.min.js'];
           for(const src of sources){
             try{
               await new Promise((resolve,reject)=>{
-                const script=document.createElement('script');
-                script.src=src;script.onload=resolve;
-                script.onerror=()=>reject(new Error('OCRのライブラリの読み込みに失敗'));
+                const script=document.createElement('script');script.src=src;script.onload=resolve;
+                script.onerror=()=>reject(new Error('OCRライブラリの読み込みに失敗'));
                 document.head.append(script);
               });
               if(window.Tesseract)break;
@@ -299,35 +331,31 @@
       const text=(data&&data.text)||'';
       $('rawText').value=text;
       $('purchaseDate').value=detectDate(text)||today();
+      $('receiptSubtotal').value=detectSubtotal(text);
+      $('receiptTax').value=detectTax(text);
       $('printedTotal').value=detectTotal(text);
       draft=parseReceipt(text);
       drawRows();
       $('editor').style.display='block';
       $('rawText').closest('details').open=true;
-      if(!text.trim()){
-        setStatus('画像から文字を検出できませんでした。写真の明るさ・向きを確認してください。下から商品を手入力することもできます。');
-      }else if(!draft.length){
-        setStatus('文字は読み取れましたが、商品と価格を自動抽出できませんでした。下の認識文字を確認し、必要なら修正して「文字から商品候補を作り直す」を押してください。');
-      }else{
-        setStatus('文字認識が完了しました。商品候補：'+draft.length+'件。誤認識がないか確認して保存してください。');
-      }
+      if(!text.trim())setStatus('画像から文字を検出できませんでした。写真の明るさ・向きを確認してください。下から商品を手入力することもできます。');
+      else if(!draft.length)setStatus('文字は読み取れましたが、商品と価格を自動抽出できませんでした。下の認識文字を確認し、必要なら修正して「文字から商品候補を作り直す」を押してください。');
+      else setStatus(`文字認識が完了しました。商品候補：${draft.length}件。誤認識がないか確認してください。`);
       $('editor').scrollIntoView({behavior:'smooth',block:'start'});
     } catch(e){
       console.error('レシートOCRのエラー:',e);
       const reason=e&&e.message?e.message:String(e);
-      const tip=location.protocol==='file:'
-        ? ' このページはMacのローカルファイルとして開かれています。通信を確認しても失敗する場合は、HTTPSで公開したページで試してください。'
-        : ' ネット接続を確認して、もう一度お試しください。';
+      const tip=location.protocol==='file:'?' このページはMacのローカルファイルとして開かれています。通信を確認しても失敗する場合は、HTTPSで公開したページで試してください。':' ネット接続を確認して、もう一度お試しください。';
       setStatus('読み取りに失敗しました：'+reason+tip+' 下の「＋ 商品を1行追加」で手入力もできます。');
-      $('editor').style.display='block';$('rawText').closest('details').open=true;
-      $('rawText').value='';$('purchaseDate').value=today();$('printedTotal').value='';draft=[];drawRows();
+      $('editor').style.display='block';$('rawText').closest('details').open=true;$('rawText').value='';
+      $('purchaseDate').value=today();$('receiptSubtotal').value='';$('receiptTax').value='';$('printedTotal').value='';draft=[];drawRows();
     } finally {isReading=false;$('readButton').disabled=!chosenFile;$('progress').style.display='none';}
   }
   function selectFile(file){
     if(!file)return;
     if(!file.type.startsWith('image/')){setStatus('画像ファイルを選んでください。');return;}
     chosenFile=file;
-    $('rawText').value='';$('printedTotal').value='';draft=[];
+    $('rawText').value='';$('receiptSubtotal').value='';$('receiptTax').value='';$('printedTotal').value='';draft=[];
     if(imageUrl)URL.revokeObjectURL(imageUrl);
     imageUrl=URL.createObjectURL(file);$('preview').src=imageUrl;$('preview').style.display='block';
     $('readButton').disabled=false;$('editor').style.display='none';setStatus('写真を選択しました。「文字を読み取る」を押してください。');
@@ -338,9 +366,10 @@
     const weekStart=new Date(todayDate.getFullYear(),todayDate.getMonth(),todayDate.getDate()-dayIndex);
     const monthStart=localDay(new Date(todayDate.getFullYear(),todayDate.getMonth(),1));
     const startWeek=localDay(weekStart);
-    const total=h=>h.items.reduce((n,i)=>n+Number(i.amount||0),0);
-    $('weekSum').textContent=yen(history.filter(x=>x.date>=startWeek&&x.date<=today()).reduce((s,x)=>s+total(x),0));
-    $('monthSum').textContent=yen(history.filter(x=>x.date>=monthStart&&x.date<=today()).reduce((s,x)=>s+total(x),0));
+    const total=h=>Number.isInteger(h.paidTotal)&&h.paidTotal>=0?h.paidTotal:null;
+    const knownTotal=records=>{if(!records.length)return yen(0);const known=records.map(total).filter(x=>x!==null);return known.length?yen(known.reduce((s,x)=>s+x,0))+(known.length<records.length?'（税込額取得分）':''):'未取得'};
+    $('weekSum').textContent=knownTotal(history.filter(x=>x.date>=startWeek&&x.date<=today()));
+    $('monthSum').textContent=knownTotal(history.filter(x=>x.date>=monthStart&&x.date<=today()));
     const box=$('historyRows');box.replaceChildren();
     if(!history.length){const t=document.createElement('p');t.className='empty';t.textContent='まだ購入履歴がありません。最初のレシートを保存してみましょう。';box.append(t);return;}
     history.sort((a,b)=>b.date.localeCompare(a.date)||b.savedAt.localeCompare(a.savedAt));
@@ -348,7 +377,7 @@
       const card=document.createElement('div');card.className='receipt';
       const top=document.createElement('div');top.className='head';
       const title=document.createElement('strong');title.textContent=receipt.date+' のお買い物';
-      const amount=document.createElement('strong');amount.textContent=yen(total(receipt));
+      const amount=document.createElement('strong');amount.textContent=total(receipt)===null?'税込総額：未取得':'税込総額：'+yen(total(receipt));
       top.append(title,amount);card.append(top);
       const det=document.createElement('details');const sum=document.createElement('summary');sum.textContent=`${receipt.items.length}商品を見る`;det.append(sum);
       for(const i of receipt.items){
@@ -369,13 +398,16 @@
       if(!name||!Number.isInteger(quantity)||quantity<1||!Number.isInteger(amount)||amount<0||String(row.amount).trim()===''){
         alert(`${i+1}行目の商品名・数量・金額を確認してください。`);return;
       }
-      entries.push({name,quantity,amount,category:row.category});
+      entries.push({name,quantity,amount,category:categoryOptions.find(x=>x.value===row.category)?.label||'自動候補'});
     }
     const printed=$('printedTotal').value;
     if(printed!==''&&Number(printed)!==entries.reduce((n,i)=>n+i.amount,0)){
-      if(!confirm('レシート合計と商品合計が違います。値引きや税の扱いも確認しましたか？ この内容で保存しますか？'))return;
+      if(!confirm('税込支払総額と商品行合計が違います。値引き・税率の違いを確認しましたか？ 支払総額は変更せず、この内容で保存しますか？'))return;
     }
-    const record={id:(window.crypto&&crypto.randomUUID)?crypto.randomUUID():String(Date.now())+'-'+Math.random().toString(36).slice(2),date,savedAt:new Date().toISOString(),items:entries};
+    const subtotal=$('receiptSubtotal').value,tax=$('receiptTax').value;
+    const record={id:(window.crypto&&crypto.randomUUID)?crypto.randomUUID():String(Date.now())+'-'+Math.random().toString(36).slice(2),date,
+      subtotal:subtotal===''?null:Number(subtotal),taxAmount:tax===''?null:Number(tax),paidTotal:printed===''?null:Number(printed),
+      savedAt:new Date().toISOString(),items:entries};
     try{
       const h=readHistory();h.push(record);localStorage.setItem(KEY,JSON.stringify(h));
     }catch(e){alert('保存に失敗しました。端末の空き容量やブラウザの保存設定を確認してください。');return;}
@@ -384,18 +416,53 @@
     $('saveButton').disabled=true;
     $('saveButton').textContent='保存済みです（次のレシートを選んでください）';
   }
+  function sendToInventory(){
+    const date=$('purchaseDate').value;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){alert('購入日を確認してください。');return;}
+    if(!draft.length){alert('商品を1件以上確認してください。');return;}
+    const readOptionalYen=(id,label)=>{
+      const value=$(id).value;
+      if(value==='' )return null;
+      const number=Number(value);
+      if(!Number.isInteger(number)||number<0||number>50000000)throw new Error(`${label}は0円以上の整数で入力してください。`);
+      return number;
+    };
+    try{
+      const entries=draft.map((row,index)=>{
+        const name=String(row.name||'').trim(),quantity=Number(row.quantity),amount=Number(row.amount);
+        if(!name||name.length>160||!Number.isInteger(quantity)||quantity<1||quantity>999||
+           !Number.isInteger(amount)||amount<0||amount>50000000||String(row.amount).trim()==='')
+          throw new Error(`${index+1}行目の商品名・数量・金額を確認してください。`);
+        if(!categoryOptions.some(option=>option.value===row.category))throw new Error(`${index+1}行目の分類を確認してください。`);
+      return {name,quantity,amount,category:row.category,categoryTouched:row.categoryTouched===true&&row.category!==''};
+      });
+      if(!currentTransferId)currentTransferId='receipt-'+((window.crypto&&crypto.randomUUID)?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2));
+      const payload={format:'stock-receipt-offline-v1',source:'receipt_html_reviewed_by_user',verified:true,
+        transferId:currentTransferId,
+        date,subtotal:readOptionalYen('receiptSubtotal','小計'),taxAmount:readOptionalYen('receiptTax','消費税'),
+        paidTotal:readOptionalYen('printedTotal','税込支払総額'),items:entries};
+      const bytes=new TextEncoder().encode(JSON.stringify(payload));let binary='';
+      for(const byte of bytes)binary+=String.fromCharCode(byte);
+      const encoded=btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+      window.location.assign('./index.html#receipt='+encoded);
+    }catch(error){alert(error.message||'入力内容を確認してください。');}
+  }
   for(const id of ['cameraFile','photoFile'])$(id).addEventListener('change',e=>{
-    const f=e.target.files&&e.target.files[0];selectFile(f);e.target.value='';
+    const f=e.target.files&&e.target.files[0];if(f)currentTransferId='';selectFile(f);e.target.value='';
     $('saveButton').disabled=false;$('saveButton').textContent='内容を確認して購入履歴に保存';
   });
   $('readButton').addEventListener('click',scan);
   $('parseButton').addEventListener('click',()=>{
+    currentTransferId='';
     draft=parseReceipt($('rawText').value);const d=detectDate($('rawText').value);if(d)$('purchaseDate').value=d;
-    const total=detectTotal($('rawText').value);if(total!=='')$('printedTotal').value=total;
-    drawRows();$('editor').style.display='block';setStatus('商品候補：'+draft.length+'件。内容を確認してください。');
+    $('receiptSubtotal').value=detectSubtotal($('rawText').value);
+    $('receiptTax').value=detectTax($('rawText').value);
+    $('printedTotal').value=detectTotal($('rawText').value);
+    drawRows();
   });
   $('addItem').addEventListener('click',()=>{draft.push(newRow());drawRows();});
-  $('printedTotal').addEventListener('input',updateTotal);
+  ['receiptSubtotal','receiptTax','printedTotal'].forEach(id=>$(id).addEventListener('input',updateTotal));
+  $('sendToInventoryButton').addEventListener('click',sendToInventory);
   $('saveButton').addEventListener('click',save);
   $('purchaseDate').value=today();renderHistory();
 })();

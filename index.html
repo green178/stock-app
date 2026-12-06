@@ -415,7 +415,7 @@ li button:last-child:hover {
 
     <section id="receiptReviewPanel" aria-label="レシートの在庫登録確認">
       <h2 style="color:#4c8b5a;font-size:1.35rem">🧾 レシートの登録確認</h2>
-      <p>Macで読み取った商品を確認します。商品名・数量・金額・分類はここで修正できます。</p>
+      <p>レシートから読み取った商品を確認します。商品名・数量・金額・分類はここで修正できます。</p>
       <div class="receipt-review">
         <h2 id="receiptSummary">読み取った内容</h2>
         <p id="receiptDetails" class="receipt-note"></p>
@@ -706,7 +706,7 @@ function validateReceipt(obj) {
         !Number.isInteger(amount) || amount < 0 || amount > 50000000 || item.amount === '')
       throw new Error('商品名・数量・金額に不正な値があります');
     totalItems += quantity;
-    return { name, quantity, amount, category: item.category || '' };
+    return { name, quantity, amount, category: item.category || '', categoryTouched: item.categoryTouched === true && !!categoryFromReceipt(item.category) };
   });
   if (totalItems > 3000) throw new Error('数量が多すぎます');
   const taxFromRates = (obj.tax && typeof obj.tax === 'object')
@@ -870,10 +870,11 @@ function showReceiptReview(receipt) {
   pendingReceipt=receipt;
   receiptDraft=receipt.items.map(entry=>{
     const sourceCategory=categoryFromReceipt(entry.category);
+    const categoryTouched=entry.categoryTouched===true;
     const remembered=rememberedCategory(entry.name);
-    const category=remembered || sourceCategory || guessCategory(entry.name);
+    const category=categoryTouched?sourceCategory:(remembered || sourceCategory || guessCategory(entry.name));
     return {name:entry.name,originalName:entry.name,quantity:String(entry.quantity),amount:String(entry.amount),category,
-      sourceCategory,categoryTouched:false,categoryWasRemembered:!!remembered};
+      sourceCategory:categoryTouched?'':sourceCategory,categoryTouched,categoryWasRemembered:!categoryTouched&&!!remembered};
   });
   homePanel.style.display='none';
   inventoryPanel.style.display='none';
